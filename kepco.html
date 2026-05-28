@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="電気料金計算" />
+  <meta name="theme-color" content="#07090f" />
+  <title>関西電力 電気料金計算</title>
+
+  <!-- PWAアイコン（SVGインライン） -->
+  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' rx='40' fill='%230f1629'/%3E%3Ctext x='90' y='125' text-anchor='middle' font-size='100'%3E⚡%3C/text%3E%3C/svg%3E" />
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700&family=JetBrains+Mono:wght@400;700&display=swap');
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; background: #07090f; }
+    body { font-family: 'Noto Sans JP','Hiragino Kaku Gothic ProN',sans-serif; color: #e2e8f0; }
+    #root { min-height: 100vh; }
+    .card { background: rgba(255,255,255,0.035); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 15px; }
+    input[type=range] { -webkit-appearance: none; width: 100%; height: 5px; border-radius: 3px; background: #1a2535; outline: none; }
+    input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 22px; height: 22px; border-radius: 50%; cursor: pointer; background: var(--ac, #6366f1); }
+    select, input[type=number], input[type=text] { background: #0b1623; color: #e2e8f0; border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; padding: 8px 10px; font-size: 14px; font-family: inherit; }
+    select { cursor: pointer; }
+    .ptab { border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; padding: 9px 8px; cursor: pointer; text-align: left; background: transparent; transition: all .2s; }
+    .mono { font-family: 'JetBrains Mono', monospace; }
+    .lbl { font-size: 10px; color: #4b5563; letter-spacing: .14em; text-transform: uppercase; }
+    .btn { border: none; border-radius: 8px; padding: 8px 14px; font-size: 13px; cursor: pointer; font-family: inherit; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+    .spin { display: inline-block; animation: spin .9s linear infinite; }
+    .pulse { animation: pulse 1.4s ease-in-out infinite; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useMemo, useEffect, useCallback } = React;
+
+// ── フォールバック単価 ──────────────────────────
+const FALLBACK = {
+  "2024-01":2.24,"2024-02":2.24,"2024-03":2.24,
+  "2024-04":2.24,"2024-05":2.24,"2024-06":2.24,
+  "2024-07":2.24,"2024-08":2.24,"2024-09":0.24,
+  "2024-10":0.24,"2024-11":0.94,"2024-12":2.24,
+  "2025-01":2.24,"2025-02":-0.26,"2025-03":0.94,
+  "2025-04":0.94,"2025-05":2.24,"2025-06":2.24,
+  "2025-07":2.24,"2025-08":1.24,"2025-09":0.04,
+  "2025-10":0.24,"2025-11":2.24,"2025-12":2.24,
+  "2026-01":2.24,"2026-02":-0.06,"2026-03":-0.19,
+  "2026-04":1.44,"2026-05":2.24,"2026-06":2.24,
+};
+
+function getRenewable(mk){
+  const [y,m]=mk.split("-").map(Number);
+  return (y<2025||(y===2025&&m<=3))?3.49:3.98;
+}
+function isSummer(mk){ const m=parseInt(mk.split("-")[1]); return m>=7&&m<=9; }
+
+// ── 料金計算 ────────────────────────────────────
+function calcA(kwh,fr,rr){
+  const base=522.58;
+  let pw=0;
+  if(kwh>15) pw=(Math.min(kwh,120)-15)*20.92+(kwh>120?(Math.min(kwh,300)-120)*25.71:0)+(kwh>300?(kwh-300)*28.74:0);
+  const fuel=kwh*fr, ren=kwh*rr;
+  return {base,power:pw,fuel,renewable:ren,total:Math.floor(base+pw+fuel+ren),
+    stages:[{l:"最低料金（〜15kWh）",v:base},{l:"電力量料金（段階制）",v:pw},{l:"燃料費調整額",v:fuel},{l:"再エネ賦課金",v:ren}]};
+}
+function calcB(kwh,kva,fr,rr){
+  const base=2236.05+Math.max(0,kva-6)*447.21;
+  const pw=Math.min(kwh,120)*17.81+(kwh>120?(Math.min(kwh,300)-120)*21.02:0)+(kwh>300?(kwh-300)*23.52:0);
+  const fuel=kwh*fr, ren=kwh*rr;
+  return {base,power:pw,fuel,renewable:ren,total:Math.floor(base+pw+fuel+ren),
+    stages:[{l:`基本料金（${kva}kVA）`,v:base},{l:"電力量料金（段階制）",v:pw},{l:"燃料費調整額",v:fuel},{l:"再エネ賦課金",v:ren}]};
+}
+function calcR(kwh,kw,pf,mk,fr,rr){
+  const base=kw*1327.80*(1-(pf-85)*0.001);
+  const pw=kwh*(isSummer(mk)?15.41:12.51);
+  const fuel=kwh*fr, ren=kwh*rr;
+  return {base,power:pw,fuel,renewable:ren,total:Math.floor(base+pw+fuel+ren),
+    stages:[{l:`基本料金（${kw}kW・力率${pf}%）`,v:base},{l:`電力量料金（${isSummer(mk)?"夏季":"その他季"}）`,v:pw},{l:"燃料費調整額",v:fuel},{l:"再エネ賦課金",v:ren}]};
+}
+
+const fmt = n => n.toLocaleString("ja-JP",{minimumFractionDigits:2,maximumFractionDigits:2});
+const fmtI = n => Math.round(n).toLocaleString("ja-JP");
+
+const PLANS = {
+  A:{id:"A",color:"#6366f1",bg:"rgba(99,102,241,0.15)"},
+  B:{id:"B",color:"#0ea5e9",bg:"rgba(14,165,233,0.15)"},
+  R:{id:"R",color:"#10b981",bg:"rgba(16,185,129,0.15)"},
+};
+const KVA=[6,7,8,9,10,12,14,16,18,20,25,30,35,40,45,50];
+const KW=[1,2,3,4,5,6,7,8,9,10,12,15,20,25,30,35,40,45,50];
+const PF=[70,75,80,85,90,95,100];
+
+// ── Claude API で最新単価取得 ───────────────────
+async function fetchLatestRates(fallback){
+  const prompt=`関西電力の燃料費調整単価（電気特定小売供給約款：従量電灯A・B・低圧電力共通）の最新データをウェブ検索で取得してください。
+
+現在のデータ: ${JSON.stringify(fallback)}
+
+以下のJSON形式のみで返してください（説明・マークダウン不要）:
+{"rates":{"YYYY-MM":数値,...},"note":"補足"}
+
+ratesには全月分を含めること。数値は税込・国の支援措置適用後（小数第2位まで）。`;
+
+  const res=await fetch("https://api.anthropic.com/v1/messages",{
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({
+      model:"claude-sonnet-4-20250514",
+      max_tokens:1000,
+      tools:[{type:"web_search_20250305",name:"web_search"}],
+      messages:[{role:"user",content:prompt}],
+    }),
+  });
+  if(!res.ok) throw new Error(`API ${res.status}`);
+  const data=await res.json();
+  const text=(data.content||[]).filter(b=>b.type==="text").map(b=>b.text).join("\n");
+  const m=text.match(/\{[\s\S]*?"rates"[\s\S]*?\}/);
+  if(!m) throw new Error("JSONなし");
+  const parsed=JSON.parse(m[0]);
+  if(!parsed.rates) throw new Error("ratesなし");
+  return parsed;
+}
+
+// ── メインアプリ ────────────────────────────────
+function App(){
+  const now=new Date();
+  const dm=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}`;
+
+  const [fuelAdj,setFuelAdj]=useState(FALLBACK);
+  const [fetchStatus,setFetchStatus]=useState("loading");
+  const [statusMsg,setStatusMsg]=useState("起動中…最新単価を検索しています");
+  const [showManual,setShowManual]=useState(false);
+  const [manualVals,setManualVals]=useState({});
+  const [newMK,setNewMK]=useState("");
+  const [newMV,setNewMV]=useState("");
+
+  const allMonths=Object.keys(fuelAdj).sort();
+  const defMonth=allMonths.includes(dm)?dm:allMonths[allMonths.length-1];
+
+  const [plan,setPlan]=useState("A");
+  const [monthKey,setMonthKey]=useState(defMonth);
+  const [kwh,setKwh]=useState(260);
+  const [kva,setKva]=useState(6);
+  const [ckw,setCkw]=useState(6);
+  const [pf,setPf]=useState(85);
+
+  const doFetch=useCallback(async()=>{
+    setFetchStatus("loading");
+    setStatusMsg("Claudeが最新の燃料費調整単価を検索中…");
+    try{
+      const result=await fetchLatestRates(FALLBACK);
+      const merged={...FALLBACK,...result.rates};
+      for(const[k,v] of Object.entries(merged)){
+        if(typeof v!=="number"||isNaN(v)) delete merged[k];
+      }
+      setFuelAdj(merged);
+      const mths=Object.keys(merged).sort();
+      const latest=mths[mths.length-1];
+      const ts=new Date().toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"});
+      setStatusMsg(`${ts} 取得完了 · 最新: ${latest.replace("-","年")}月分${result.note?` · ${result.note}`:""}`);
+      setFetchStatus("success");
+      if(latest>monthKey) setMonthKey(latest);
+    }catch(e){
+      setFetchStatus("error");
+      setStatusMsg(`取得失敗（内蔵データで動作中）: ${e.message}`);
+    }
+  },[monthKey]);
+
+  useEffect(()=>{doFetch();},[]);
+
+  const applyManual=()=>{
+    const merged={...fuelAdj};
+    let count=0;
+    for(const[k,v] of Object.entries(manualVals)){
+      const n=parseFloat(v);
+      if(!isNaN(n)&&/^\d{4}-\d{2}$/.test(k)){merged[k]=Math.round(n*100)/100;count++;}
+    }
+    if(newMK&&/^\d{4}-\d{2}$/.test(newMK)&&newMV!==""){
+      const n=parseFloat(newMV);
+      if(!isNaN(n)){merged[newMK]=Math.round(n*100)/100;count++;}
+    }
+    if(count>0){
+      setFuelAdj(merged);
+      setStatusMsg(`手動で${count}件更新`);
+      setFetchStatus("manual");
+    }
+    setShowManual(false);
+    setManualVals({});setNewMK("");setNewMV("");
+  };
+
+  const fuelRate=fuelAdj[monthKey]??2.24;
+  const renewRate=getRenewable(monthKey);
+  const info=PLANS[plan];
+
+  const result=useMemo(()=>{
+    if(plan==="A") return calcA(kwh,fuelRate,renewRate);
+    if(plan==="B") return calcB(kwh,kva,fuelRate,renewRate);
+    return calcR(kwh,ckw,pf,monthKey,fuelRate,renewRate);
+  },[plan,kwh,kva,ckw,pf,monthKey,fuelRate,renewRate]);
+
+  const maxBar=Math.max(...result.stages.map(s=>Math.abs(s.v)),100);
+  const stColors=[info.color,"#7c3aed","#ef4444","#f97316"];
+
+  const stLabel={loading:"🔄 取得中",success:"✅ 最新データ",error:"⚠️ 内蔵データ使用中",manual:"✏️ 手動更新済"}[fetchStatus];
+  const stColor={loading:"#f59e0b",success:"#10b981",error:"#ef4444",manual:"#818cf8"}[fetchStatus];
+
+  return (
+    <div style={{minHeight:"100vh",background:"linear-gradient(160deg,#07090f 0%,#0d1525 60%,#060c18 100%)",padding:"env(safe-area-inset-top,18px) 14px env(safe-area-inset-bottom,40px)"}}>
+      <div style={{maxWidth:480,margin:"0 auto",paddingTop:8}}>
+
+        {/* ヘッダー */}
+        <div style={{textAlign:"center",marginBottom:18}}>
+          <div className="lbl" style={{color:"#2d3748",marginBottom:5}}>KEPCO · ELECTRIC BILL CALCULATOR</div>
+          <h1 style={{fontSize:19,fontWeight:700,lineHeight:1.35}}>関西電力 電気料金 計算</h1>
+          <div style={{fontSize:11,color:"#4b5563",marginTop:3}}>従量電灯A / B / 低圧電力（動力）対応</div>
+        </div>
+
+        {/* ステータスバー */}
+        <div className="card" style={{marginBottom:12,padding:"11px 14px",borderColor:fetchStatus==="success"?"rgba(16,185,129,0.2)":fetchStatus==="error"?"rgba(239,68,68,0.2)":"rgba(255,255,255,0.08)"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:8}}>
+            <div style={{flex:1,minWidth:0}}>
+              <div style={{fontSize:12,fontWeight:700,color:stColor,marginBottom:3}}>{stLabel}</div>
+              <div style={{fontSize:11,color:"#4b5563",lineHeight:1.5}} className={fetchStatus==="loading"?"pulse":""}>{statusMsg}</div>
+            </div>
+            <div style={{display:"flex",gap:6,flexShrink:0}}>
+              <button className="btn" onClick={doFetch} disabled={fetchStatus==="loading"}
+                style={{background:"rgba(99,102,241,0.18)",color:"#818cf8",border:"1px solid rgba(99,102,241,0.3)",fontSize:16}}>
+                <span className={fetchStatus==="loading"?"spin":""}>↻</span>
+              </button>
+              <button className="btn" onClick={()=>setShowManual(v=>!v)}
+                style={{background:"rgba(255,255,255,0.05)",color:"#64748b",border:"1px solid rgba(255,255,255,0.1)"}}>
+                ✏️
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* 手動入力 */}
+        {showManual && (
+          <div className="card" style={{marginBottom:12,border:"1px solid rgba(129,140,248,0.3)",background:"rgba(99,102,241,0.05)"}}>
+            <div className="lbl" style={{color:"#818cf8",marginBottom:8}}>✏️ 手動入力</div>
+            <div style={{fontSize:11,color:"#4b5563",marginBottom:10}}>
+              <a href="https://kepco.jp/ryokin/" target="_blank" style={{color:"#6366f1"}}>関西電力公式サイト</a>で確認後に入力
+            </div>
+            <div style={{maxHeight:200,overflowY:"auto",marginBottom:10}}>
+              {[...allMonths].reverse().slice(0,12).map(m=>{
+                const[y,mo]=m.split("-");
+                return (
+                  <div key={m} style={{display:"flex",alignItems:"center",gap:8,marginBottom:8}}>
+                    <span style={{fontSize:12,color:"#64748b",minWidth:72,flexShrink:0}}>{y}年{parseInt(mo)}月</span>
+                    <input type="number" step="0.01" defaultValue={fuelAdj[m]}
+                      onChange={e=>setManualVals(p=>({...p,[m]:e.target.value}))}
+                      style={{width:90,textAlign:"right"}} />
+                    <span style={{fontSize:11,color:"#374151"}}>円/kWh</span>
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{borderTop:"1px solid rgba(255,255,255,0.06)",paddingTop:10,marginBottom:10}}>
+              <div style={{fontSize:11,color:"#4b5563",marginBottom:6}}>新しい月を追加</div>
+              <div style={{display:"flex",gap:8,alignItems:"center"}}>
+                <input type="text" placeholder="2026-07" value={newMK} onChange={e=>setNewMK(e.target.value)} style={{width:88}} />
+                <input type="number" step="0.01" placeholder="単価" value={newMV} onChange={e=>setNewMV(e.target.value)} style={{width:78,textAlign:"right"}} />
+                <span style={{fontSize:11,color:"#374151"}}>円</span>
+              </div>
+            </div>
+            <div style={{display:"flex",gap:8}}>
+              <button className="btn" onClick={applyManual}
+                style={{flex:1,background:"rgba(99,102,241,0.25)",color:"#818cf8",border:"1px solid rgba(99,102,241,0.4)"}}>✓ 適用</button>
+              <button className="btn" onClick={()=>setShowManual(false)}
+                style={{background:"rgba(255,255,255,0.05)",color:"#64748b",border:"1px solid rgba(255,255,255,0.08)"}}>閉じる</button>
+            </div>
+          </div>
+        )}
+
+        {/* プラン選択 */}
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:12}}>
+          {Object.values(PLANS).map(p=>(
+            <button key={p.id} className="ptab" onClick={()=>setPlan(p.id)}
+              style={{background:plan===p.id?p.bg:"transparent",borderColor:plan===p.id?p.color:"rgba(255,255,255,0.1)"}}>
+              <div style={{fontSize:12,fontWeight:700,color:plan===p.id?p.color:"#64748b",marginBottom:2}}>
+                {p.id==="R"?"低圧電力":`従量電灯${p.id}`}
+              </div>
+              <div style={{fontSize:10,color:plan===p.id?"#94a3b8":"#374151",lineHeight:1.4}}>
+                {p.id==="A"?"家庭・最低料金":p.id==="B"?"商店・6kVA以上":"動力・三相200V"}
+              </div>
+            </button>
+          ))}
+        </div>
+
+        {/* 月選択 */}
+        <div className="card" style={{marginBottom:12}}>
+          <div className="lbl" style={{marginBottom:8}}>📅 請求月</div>
+          <select value={monthKey} onChange={e=>setMonthKey(e.target.value)} style={{width:"100%"}}>
+            {[...allMonths].reverse().map(m=>{
+              const[y,mo]=m.split("-");
+              const fa=fuelAdj[m];
+              return <option key={m} value={m}>{y}年{parseInt(mo)}月分　燃料費調整: {fa>=0?"+":""}{fa}円/kWh</option>;
+            })}
+          </select>
+          <div style={{marginTop:9,display:"flex",gap:6,flexWrap:"wrap"}}>
+            <span style={{fontSize:11,background:"rgba(99,102,241,0.18)",color:"#818cf8",padding:"3px 9px",borderRadius:20,fontWeight:700}}>
+              燃料費 {fuelRate>=0?"+":""}{fuelRate}円/kWh
+            </span>
+            <span style={{fontSize:11,background:"rgba(249,115,22,0.18)",color:"#fb923c",padding:"3px 9px",borderRadius:20,fontWeight:700}}>
+              再エネ {renewRate}円/kWh
+            </span>
+            {plan==="R" && (
+              <span style={{fontSize:11,background:isSummer(monthKey)?"rgba(239,68,68,0.18)":"rgba(14,165,233,0.18)",color:isSummer(monthKey)?"#f87171":"#38bdf8",padding:"3px 9px",borderRadius:20,fontWeight:700}}>
+                {isSummer(monthKey)?"🌞 夏季":"❄️ その他季"}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* 従量電灯B：契約容量 */}
+        {plan==="B" && (
+          <div className="card" style={{marginBottom:12}}>
+            <div className="lbl" style={{marginBottom:9}}>⚡ 契約容量（kVA）</div>
+            <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+              {KVA.map(v=>(
+                <button key={v} onClick={()=>setKva(v)}
+                  style={{padding:"6px 11px",borderRadius:7,border:`1px solid ${kva===v?"#0ea5e9":"rgba(255,255,255,0.08)"}`,background:kva===v?"rgba(14,165,233,0.18)":"transparent",color:kva===v?"#38bdf8":"#4b5563",fontSize:14,cursor:"pointer",fontFamily:"JetBrains Mono,monospace"}}>
+                  {v}
+                </button>
+              ))}
+            </div>
+            <div style={{marginTop:8,fontSize:12,color:"#4b5563"}}>
+              基本料金: <span className="mono" style={{color:"#94a3b8"}}>¥{fmt(2236.05+Math.max(0,kva-6)*447.21)}/月</span>
+            </div>
+          </div>
+        )}
+
+        {/* 低圧電力：契約電力・力率 */}
+        {plan==="R" && (
+          <div className="card" style={{marginBottom:12}}>
+            <div className="lbl" style={{marginBottom:9}}>🔌 契約電力・力率</div>
+            <div style={{display:"flex",gap:10}}>
+              <div style={{flex:1}}>
+                <div style={{fontSize:12,color:"#4b5563",marginBottom:6}}>契約電力 (kW)</div>
+                <select value={ckw} onChange={e=>setCkw(Number(e.target.value))} style={{width:"100%"}}>
+                  {KW.map(v=><option key={v} value={v}>{v} kW</option>)}
+                </select>
+              </div>
+              <div style={{flex:1}}>
+                <div style={{fontSize:12,color:"#4b5563",marginBottom:6}}>力率 (%)</div>
+                <select value={pf} onChange={e=>setPf(Number(e.target.value))} style={{width:"100%"}}>
+                  {PF.map(v=><option key={v} value={v}>{v}%{v===85?" (基準)":v>85?" 割引":" 割増"}</option>)}
+                </select>
+              </div>
+            </div>
+            <div style={{marginTop:8,fontSize:12,color:"#4b5563"}}>
+              基本料金: <span className="mono" style={{color:"#94a3b8"}}>¥{fmt(ckw*1327.80*(1-(pf-85)*0.001))}/月</span>
+              {pf!==85 && <span style={{marginLeft:8,fontSize:11,color:pf>85?"#34d399":"#f87171"}}>{pf>85?`▼${pf-85}%割引`:`▲${85-pf}%割増`}</span>}
+            </div>
+          </div>
+        )}
+
+        {/* 使用量 */}
+        <div className="card" style={{marginBottom:12,"--ac":info.color}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:10}}>
+            <div className="lbl">⚡ 使用量</div>
+            <div className="mono" style={{fontSize:34,fontWeight:700,color:info.color,lineHeight:1}}>
+              {kwh.toLocaleString()}<span style={{fontSize:13,color:"#4b5563",marginLeft:3}}>kWh</span>
+            </div>
+          </div>
+          <input type="range" min={0} max={plan==="R"?3000:600} step={plan==="R"?10:5}
+            value={kwh} onChange={e=>setKwh(Number(e.target.value))} />
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:10,color:"#374151",marginTop:4}}>
+            <span>0</span><span>{plan==="R"?"1,500":"300"}</span><span>{plan==="R"?"3,000":"600"} kWh</span>
+          </div>
+          <div style={{marginTop:10,display:"flex",alignItems:"center",gap:8}}>
+            <input type="number" min={0} max={99999} value={kwh}
+              onChange={e=>setKwh(Math.max(0,Math.min(99999,Number(e.target.value))))}
+              style={{width:105}} />
+            <span style={{fontSize:12,color:"#4b5563"}}>kWh（直接入力可）</span>
+          </div>
+          <div style={{marginTop:7,fontSize:12,color:"#4b5563"}}>
+            {plan==="A"&&(kwh<=15?"📌 最低料金範囲（〜15kWh）":kwh<=120?"📌 第2段階（20.92円/kWh）":kwh<=300?"📌 第3段階（25.71円/kWh）":"📌 第4段階（28.74円/kWh）")}
+            {plan==="B"&&(kwh<=120?"📌 第1段階（17.81円/kWh）":kwh<=300?"📌 第2段階（21.02円/kWh）":"📌 第3段階（23.52円/kWh）")}
+            {plan==="R"&&`📌 ${isSummer(monthKey)?"夏季 15.41円/kWh":"その他季 12.51円/kWh"}`}
+          </div>
+        </div>
+
+        {/* 合計 */}
+        <div className="card" style={{marginBottom:12,background:`linear-gradient(135deg,${info.bg},rgba(0,0,0,0.3))`,border:`1px solid ${info.color}35`,textAlign:"center"}}>
+          <div style={{fontSize:11,color:"#64748b",letterSpacing:".1em",marginBottom:4}}>月額合計（税込・概算）</div>
+          <div className="mono" style={{fontSize:48,fontWeight:700,color:"#f1f5f9",lineHeight:1}}>
+            ¥{fmtI(result.total)}
+          </div>
+          {(plan==="A"||plan==="B")&&<div style={{marginTop:5,fontSize:11,color:"#374151"}}>※ 口座振替割引（−55円）は含みません</div>}
+        </div>
+
+        {/* 内訳 */}
+        <div className="card" style={{marginBottom:12}}>
+          <div className="lbl" style={{marginBottom:13}}>📊 料金内訳</div>
+          {result.stages.map((s,i)=>{
+            const c=i===2&&s.v<0?"#34d399":stColors[i]||"#64748b";
+            return (
+              <div key={i} style={{marginBottom:13}}>
+                <div style={{display:"flex",justifyContent:"space-between",marginBottom:4,fontSize:13}}>
+                  <span style={{color:"#64748b"}}>{s.l}</span>
+                  <span className="mono" style={{fontWeight:700,color:s.v<0?"#34d399":"#f1f5f9"}}>
+                    {s.v>=0?"+":""}¥{fmt(s.v)}
+                  </span>
+                </div>
+                <div style={{height:5,background:"#0b1420",borderRadius:3}}>
+                  <div style={{height:"100%",borderRadius:3,width:`${Math.min(100,Math.abs(s.v)/maxBar*100)}%`,background:c,transition:"width .4s ease"}} />
+                </div>
+              </div>
+            );
+          })}
+          <div style={{borderTop:"1px solid rgba(255,255,255,0.06)",paddingTop:10,marginTop:4,display:"flex",justifyContent:"space-between"}}>
+            <span style={{color:"#4b5563",fontSize:13}}>合計（端数切捨）</span>
+            <span className="mono" style={{fontWeight:700,fontSize:16}}>¥{fmtI(result.total)}</span>
+          </div>
+        </div>
+
+        {/* 単価表 */}
+        <div className="card" style={{marginBottom:14}}>
+          <div className="lbl" style={{marginBottom:11}}>📋 適用単価</div>
+          <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
+            <tbody>
+              {(plan==="A"?[
+                ["最低料金（〜15kWh）","¥522.58/月"],
+                ["第2段階（15〜120kWh）","20.92円/kWh"],
+                ["第3段階（120〜300kWh）","25.71円/kWh"],
+                ["第4段階（300kWh〜）","28.74円/kWh"],
+              ]:plan==="B"?[
+                ["基本料金（6kVA）","¥2,236.05/月"],
+                ["超過分","¥447.21/kVA"],
+                ["第1段階（〜120kWh）","17.81円/kWh"],
+                ["第2段階（120〜300kWh）","21.02円/kWh"],
+                ["第3段階（300kWh〜）","23.52円/kWh"],
+              ]:[
+                ["基本料金","¥1,327.80/kW"],
+                ["力率割引/割増","±0.1%/1%（85%基準）"],
+                ["夏季（7〜9月）","15.41円/kWh"],
+                ["その他季","12.51円/kWh"],
+              ]).concat([
+                ["燃料費調整単価",`${fuelRate>=0?"+":""}${fuelRate}円/kWh`],
+                ["再エネ賦課金",`${renewRate}円/kWh`],
+              ]).map(([l,v])=>(
+                <tr key={l} style={{borderBottom:"1px solid rgba(255,255,255,0.04)"}}>
+                  <td style={{padding:"7px 4px",color:"#4b5563"}}>{l}</td>
+                  <td className="mono" style={{padding:"7px 4px",textAlign:"right",color:l==="燃料費調整単価"&&fuelRate<0?"#34d399":"#94a3b8"}}>{v}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {/* 注記 */}
+        <div style={{fontSize:10,color:"#1f2937",lineHeight:1.8,padding:"0 2px"}}>
+          ※ 2024年4月改定の電気特定小売供給約款に基づく概算。<br/>
+          ※ 起動時にClaudeが最新単価を自動取得。失敗時は内蔵データで動作。<br/>
+          ※ 消費税10%込み。実際の請求額は検針日等により異なります。
+        </div>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
